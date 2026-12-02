@@ -46,8 +46,8 @@
         <PackageReference Include="Soenneker.Constants.UserMessages" Version="11.0.39" />
         <PackageReference Include="Soenneker.Extensions.HttpContent" Version="11.0.1054" />
         <PackageReference Include="Soenneker.Streams.Prefixed" Version="11.0.63" />
-        <PackageReference Include="Soenneker.Utils.Json" Version="11.0.2815" />
-        <PackageReference Include="Soenneker.Utils.Xml" Version="11.0.1209" />
+        <PackageReference Include="Soenneker.Utils.Json" Version="11.0.2817" />
+        <PackageReference Include="Soenneker.Utils.Xml" Version="11.0.1210" />
     </ItemGroup>
     <ItemGroup>
         <PackageReference Include="Soenneker.Dtos.Results.Operation" Version="11.0.94" />
