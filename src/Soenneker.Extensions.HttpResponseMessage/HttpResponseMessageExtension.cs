@@ -26,6 +26,9 @@ namespace Soenneker.Extensions.HttpResponseMessage;
 /// <summary>A collection of helpful HttpResponseMessage extension methods with minimal allocations.</summary>
 public static class HttpResponseMessageExtension
 {
+    private static readonly Action<ILogger, string, Exception?> _logPreview =
+        LoggerMessage.Define<string>(LogLevel.Debug, default, "{content}", new LogDefineOptions { SkipEnabledCheck = true });
+
     private const int _logPreviewMaxChars = 4_096;
 
     // Keep bytes cap small and stable; avoids huge decode work.
@@ -594,7 +597,7 @@ public static class HttpResponseMessageExtension
         ReadOnlyMemory<byte> bytes = await response.Content.GetSmallContentBytes(cancellationToken)
                                                    .NoSync();
         string preview = GetContentPreview(bytes, response.Content.Headers.ContentType?.CharSet);
-        logger.LogDebug("{content}", preview);
+        _logPreview(logger, preview, null);
     }
 
     /// <summary>
@@ -701,8 +704,11 @@ public static class HttpResponseMessageExtension
 
         Encoding enc = ResolveEncoding(headerCharset);
 
-        // Decode only up to max chars using a pooled char[] to avoid creating a huge string then slicing.
-        char[] rented = ArrayPool<char>.Shared.Rent(_logPreviewMaxChars + 1);
+        if (span.Length < _logPreviewMaxChars && enc.CodePage == Encoding.UTF8.CodePage && Ascii.IsValid(span))
+            return enc.GetString(span);
+
+        // Decode only up to max chars to avoid creating a huge string then slicing.
+        char[] rented = ArrayPool<char>.Shared.Rent(_logPreviewMaxChars);
         try
         {
             Decoder decoder = enc.GetDecoder();
