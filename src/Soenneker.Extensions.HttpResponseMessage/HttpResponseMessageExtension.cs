@@ -37,6 +37,7 @@ public static class HttpResponseMessageExtension
 
     // Thread-safe cache for charsets to Encoding to avoid repeated GetEncoding costs.
     private static readonly ConcurrentDictionary<string, Encoding> _encCache = new(StringComparer.OrdinalIgnoreCase);
+    private static int _encodingCount;
     private const int _encodingCacheCapacity = 64;
 
     // Keep head small; only used for classification + replay.
@@ -704,8 +705,17 @@ public static class HttpResponseMessageExtension
 
         Encoding enc = ResolveEncoding(headerCharset);
 
-        if (span.Length < _logPreviewMaxChars && enc.CodePage == Encoding.UTF8.CodePage && Ascii.IsValid(span))
-            return enc.GetString(span);
+        if (enc.CodePage == Encoding.UTF8.CodePage && Ascii.IsValid(span[..Math.Min(span.Length, _logPreviewMaxChars)]))
+        {
+            if (span.Length < _logPreviewMaxChars)
+                return enc.GetString(span);
+
+            return string.Create(_logPreviewMaxChars + 1, bytes, static (destination, data) =>
+            {
+                Encoding.UTF8.GetChars(data.Span[.._logPreviewMaxChars], destination);
+                destination[^1] = (char)0x2026;
+            });
+        }
 
         // Decode only up to max chars to avoid creating a huge string then slicing.
         char[] rented = ArrayPool<char>.Shared.Rent(_logPreviewMaxChars);
@@ -757,7 +767,7 @@ public static class HttpResponseMessageExtension
             return Encoding.UTF8;
 
         // cheap normalization
-        if (charset.Equals("utf8", StringComparison.OrdinalIgnoreCase))
+        if (charset.Equals("utf8", StringComparison.OrdinalIgnoreCase) || charset.Equals("utf-8", StringComparison.OrdinalIgnoreCase))
             return Encoding.UTF8;
 
         if (_encCache.TryGetValue(charset, out Encoding? cached))
@@ -773,8 +783,8 @@ public static class HttpResponseMessageExtension
             return Encoding.UTF8;
         }
 
-        if (_encCache.Count < _encodingCacheCapacity)
-            _encCache.TryAdd(charset, encoding);
+        if (Volatile.Read(ref _encodingCount) < _encodingCacheCapacity && _encCache.TryAdd(charset, encoding))
+            Interlocked.Increment(ref _encodingCount);
 
         return encoding;
     }
