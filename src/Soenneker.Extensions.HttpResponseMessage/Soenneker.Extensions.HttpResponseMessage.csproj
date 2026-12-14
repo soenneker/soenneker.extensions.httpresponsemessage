@@ -47,7 +47,7 @@
         <PackageReference Include="Soenneker.Constants.UserMessages" Version="11.0.40" />
         <PackageReference Include="Soenneker.Extensions.HttpContent" Version="11.0.1083" />
         <PackageReference Include="Soenneker.Streams.Prefixed" Version="11.0.69" />
-        <PackageReference Include="Soenneker.Utils.Json" Version="11.0.2856" />
+        <PackageReference Include="Soenneker.Utils.Json" Version="11.0.2860" />
         <PackageReference Include="Soenneker.Utils.Xml" Version="11.0.1235" />
     </ItemGroup>
     <ItemGroup>
