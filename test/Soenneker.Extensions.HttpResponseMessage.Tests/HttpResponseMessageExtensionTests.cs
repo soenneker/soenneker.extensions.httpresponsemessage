@@ -75,6 +75,25 @@ public class HttpResponseMessageExtensionTests : UnitTest
                     .Throws<OperationCanceledException>();
     }
 
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async System.Threading.Tasks.ValueTask ToFromXml_UsesReaderForBufferedAndStreamedContent(bool stream, CancellationToken cancellationToken)
+    {
+        using var response = new System.Net.Http.HttpResponseMessage(HttpStatusCode.OK);
+        response.Content = new System.Net.Http.StringContent("<value>42</value>", Encoding.UTF8, "application/xml");
+        if (stream)
+            response.Content.Headers.ContentLength = null;
+
+        int value = await response.ToFromXml(static reader =>
+        {
+            reader.MoveToContent();
+            return reader.ReadElementContentAsInt();
+        }, cancellationToken: cancellationToken);
+
+        value.Should().Be(42);
+    }
+
     public sealed class SampleDto
     {
         public string? Name { get; set; }

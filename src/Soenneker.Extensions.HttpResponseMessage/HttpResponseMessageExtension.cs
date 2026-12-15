@@ -13,6 +13,8 @@ using System;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics.Contracts;
+using System.Diagnostics.CodeAnalysis;
+using System.Xml;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -197,8 +199,11 @@ public static class HttpResponseMessageExtension
     }
 
     /// <summary>Deserialize to T and also return the raw string (if needed).</summary>
-    /// <returns>Deserialize to T and also return the raw string (if needed).</returns>
+    /// <param name="response">The HTTP response to read.</param>
     /// <param name="typeInfo">Source-generated JSON metadata and serialization options for the value.</param>
+    /// <param name="logger">Optional logger for deserialization errors.</param>
+    /// <param name="cancellationToken">Cancels reading the response.</param>
+    /// <returns>The deserialized value and raw response content.</returns>
     [Pure]
     public static async ValueTask<(TResponse? response, string? content)> ToWithString<TResponse>(this System.Net.Http.HttpResponseMessage response, JsonTypeInfo<TResponse> typeInfo,
         ILogger? logger = null, CancellationToken cancellationToken = default)
@@ -271,9 +276,30 @@ public static class HttpResponseMessageExtension
 
     /// <summary>XML deserialize to T (exception-safe, default on failure).</summary>
     /// <returns>XML deserialize to T (exception-safe, default on failure).</returns>
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public static async ValueTask<TResponse?> ToFromXml<TResponse>(this System.Net.Http.HttpResponseMessage response, ILogger? logger = null,
-        CancellationToken cancellationToken = default)
+    [RequiresUnreferencedCode("XmlSerializer reflects over response members. Supply an XML reader callback instead.")]
+    [RequiresDynamicCode("XmlSerializer generates code at runtime. Supply an XML reader callback instead.")]
+    public static ValueTask<TResponse?> ToFromXml<TResponse>(this System.Net.Http.HttpResponseMessage response, ILogger? logger = null,
+        CancellationToken cancellationToken = default) =>
+        ReadXml<TResponse>(response, static stream => XmlUtil.Deserialize<TResponse>(stream), static xml => XmlUtil.Deserialize<TResponse>(xml),
+            logger, cancellationToken);
+
+    /// <summary>Reads XML with a caller-supplied parser and returns the default value on failure or an empty response.</summary>
+    /// <typeparam name="TResponse">The parsed response type.</typeparam>
+    /// <param name="response">The HTTP response to read.</param>
+    /// <param name="readXml">Parses the XML before the reader is disposed.</param>
+    /// <param name="logger">Optional logger for parsing errors.</param>
+    /// <param name="cancellationToken">Cancels reading the response.</param>
+    /// <returns>The parsed response or the default value.</returns>
+    public static ValueTask<TResponse?> ToFromXml<TResponse>(this System.Net.Http.HttpResponseMessage response, Func<XmlReader, TResponse> readXml,
+        ILogger? logger = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(readXml);
+        return ReadXml<TResponse>(response, stream => XmlUtil.DeserializeWithReader(stream, readXml),
+            xml => XmlUtil.DeserializeWithReader(xml, readXml), logger, cancellationToken);
+    }
+
+    private static async ValueTask<TResponse?> ReadXml<TResponse>(System.Net.Http.HttpResponseMessage response, Func<System.IO.Stream, TResponse?> readStream,
+        Func<string, TResponse?> readString, ILogger? logger, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -287,7 +313,7 @@ public static class HttpResponseMessageExtension
             {
                 await using System.IO.Stream s = await response.Content.ReadAsStreamAsync(cancellationToken)
                                                                .NoSync();
-                var result = XmlUtil.Deserialize<TResponse>(s);
+                var result = readStream(s);
                 return result ?? throw new NullReferenceException("XML deserialization returned null");
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -313,7 +339,7 @@ public static class HttpResponseMessageExtension
 
             string xml = GetContentString(bytes, response.Content.Headers.ContentType?.CharSet);
 
-            var result = XmlUtil.Deserialize<TResponse>(xml);
+            var result = readString(xml);
             if (result is null)
                 throw new NullReferenceException("XML deserialization returned null");
 
