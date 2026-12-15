@@ -199,6 +199,9 @@ public static class HttpResponseMessageExtension
     /// <summary>Deserialize to T and also return the raw string (if needed).</summary>
     /// <returns>Deserialize to T and also return the raw string (if needed).</returns>
     /// <param name="typeInfo">Source-generated JSON metadata and serialization options for the value.</param>
+    /// <param name="response">The HTTP response to read.</param>
+    /// <param name="logger">Optional logger for deserialization failures.</param>
+    /// <param name="cancellationToken">Cancels reading the response.</param>
     [Pure]
     public static async ValueTask<(TResponse? response, string? content)> ToWithString<TResponse>(this System.Net.Http.HttpResponseMessage response, JsonTypeInfo<TResponse> typeInfo,
         ILogger? logger = null, CancellationToken cancellationToken = default)
@@ -272,6 +275,8 @@ public static class HttpResponseMessageExtension
     /// <summary>XML deserialize to T (exception-safe, default on failure).</summary>
     /// <returns>XML deserialize to T (exception-safe, default on failure).</returns>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    [System.Diagnostics.CodeAnalysis.RequiresDynamicCode("XML deserialization creates serializers at runtime and requires preserved members.")]
+    [System.Diagnostics.CodeAnalysis.RequiresUnreferencedCode("XML deserialization creates serializers at runtime and requires preserved members.")]
     public static async ValueTask<TResponse?> ToFromXml<TResponse>(this System.Net.Http.HttpResponseMessage response, ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
