@@ -31,6 +31,17 @@ public static class HttpResponseMessageExtension
     private static readonly Action<ILogger, string, Exception?> _logPreview =
         LoggerMessage.Define<string>(LogLevel.Debug, default, "{content}", new LogDefineOptions { SkipEnabledCheck = true });
 
+    private static readonly Action<ILogger, string, int, string, Exception?> _logWarning =
+        LoggerMessage.Define<string, int, string>(LogLevel.Warning, default,
+            "Deserialization of type ({type}) was null, status code: {code}, content: {responseContent}", new LogDefineOptions { SkipEnabledCheck = true });
+
+    private static readonly Action<ILogger, string, int, string, Exception?> _logError =
+        LoggerMessage.Define<string, int, string>(LogLevel.Error, default,
+            "Deserialization of type {type} failed, status code: {code}, with content: {content}", new LogDefineOptions { SkipEnabledCheck = true });
+
+    private static readonly Action<ILogger, string, Exception?> _logHttpContent =
+        LoggerMessage.Define<string>(LogLevel.Information, default, "HTTP Content: {content}", new LogDefineOptions { SkipEnabledCheck = true });
+
     private const int _logPreviewMaxChars = 4_096;
 
     // Keep bytes cap small and stable; avoids huge decode work.
@@ -61,7 +72,7 @@ public static class HttpResponseMessageExtension
             ReadOnlyMemory<byte> bytes = await message.Content.GetSmallContentBytes(cancellationToken)
                                                       .NoSync();
             string preview = GetContentPreview(bytes, message.Content.Headers.ContentType?.CharSet);
-            logger.LogInformation("HTTP Content: {content}", preview);
+            _logHttpContent(logger, preview, null);
         }
 
         message.EnsureSuccessStatusCode();
@@ -169,11 +180,9 @@ public static class HttpResponseMessageExtension
                     return default;
                 }
 
-                await using var prefixed = new PrefixedStream(s, head, read);
-                // ownership transferred to prefixed stream
-                head = null!;
+                await using PrefixedStream? prefixed = ReplayHead(s, ref head, read);
 
-                TResponse? result = await JsonSerializer.DeserializeAsync(prefixed, typeInfo, cancellationToken).NoSync();
+                TResponse? result = await JsonSerializer.DeserializeAsync(prefixed ?? s, typeInfo, cancellationToken).NoSync();
 
                 if (result is not null)
                     return result;
@@ -280,7 +289,7 @@ public static class HttpResponseMessageExtension
     [RequiresDynamicCode("XmlSerializer generates code at runtime. Supply an XML reader callback instead.")]
     public static ValueTask<TResponse?> ToFromXml<TResponse>(this System.Net.Http.HttpResponseMessage response, ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        ReadXml<TResponse>(response, static stream => XmlUtil.Deserialize<TResponse>(stream), static xml => XmlUtil.Deserialize<TResponse>(xml),
+        ReadXml<TResponse, object?>(response, null, static (stream, _) => XmlUtil.Deserialize<TResponse>(stream), static (xml, _) => XmlUtil.Deserialize<TResponse>(xml),
             logger, cancellationToken);
 
     /// <summary>Reads XML with a caller-supplied parser and returns the default value on failure or an empty response.</summary>
@@ -294,12 +303,13 @@ public static class HttpResponseMessageExtension
         ILogger? logger = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(readXml);
-        return ReadXml<TResponse>(response, stream => XmlUtil.DeserializeWithReader(stream, readXml),
-            xml => XmlUtil.DeserializeWithReader(xml, readXml), logger, cancellationToken);
+        return ReadXml<TResponse, Func<XmlReader, TResponse>>(response, readXml,
+            static (stream, parse) => XmlUtil.DeserializeWithReader(stream, parse),
+            static (xml, parse) => XmlUtil.DeserializeWithReader(xml, parse), logger, cancellationToken);
     }
 
-    private static async ValueTask<TResponse?> ReadXml<TResponse>(System.Net.Http.HttpResponseMessage response, Func<System.IO.Stream, TResponse?> readStream,
-        Func<string, TResponse?> readString, ILogger? logger, CancellationToken cancellationToken)
+    private static async ValueTask<TResponse?> ReadXml<TResponse, TState>(System.Net.Http.HttpResponseMessage response, TState state,
+        Func<System.IO.Stream, TState, TResponse?> readStream, Func<string, TState, TResponse?> readString, ILogger? logger, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -313,7 +323,7 @@ public static class HttpResponseMessageExtension
             {
                 await using System.IO.Stream s = await response.Content.ReadAsStreamAsync(cancellationToken)
                                                                .NoSync();
-                var result = readStream(s);
+                var result = readStream(s, state);
                 return result ?? throw new NullReferenceException("XML deserialization returned null");
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -339,7 +349,7 @@ public static class HttpResponseMessageExtension
 
             string xml = GetContentString(bytes, response.Content.Headers.ContentType?.CharSet);
 
-            var result = readString(xml);
+            var result = readString(xml, state);
             if (result is null)
                 throw new NullReferenceException("XML deserialization returned null");
 
@@ -464,18 +474,17 @@ public static class HttpResponseMessageExtension
                     return OperationResult.Fail<TResponse>(UserMessages.SomethingWentWrongTitle, UserMessages.SomethingWentWrongDetail, response.StatusCode);
                 }
 
-                await using var prefixed = new PrefixedStream(s, head, read);
-                head = null!;
+                await using PrefixedStream? prefixed = ReplayHead(s, ref head, read);
 
                 if (response.IsSuccessStatusCode)
                 {
-                    TResponse? ok = await JsonSerializer.DeserializeAsync(prefixed, typeInfo, cancellationToken).NoSync();
+                    TResponse? ok = await JsonSerializer.DeserializeAsync(prefixed ?? s, typeInfo, cancellationToken).NoSync();
                     if (ok is not null)
                         return OperationResult.Success(ok, response.StatusCode);
                 }
                 else
                 {
-                    ProblemDetailsDto? problem = await JsonUtil.Deserialize<ProblemDetailsDto>(prefixed, LibraryJsonContext.Get<ProblemDetailsDto>(), logger, cancellationToken)
+                    ProblemDetailsDto? problem = await JsonUtil.Deserialize<ProblemDetailsDto>(prefixed ?? s, LibraryJsonContext.Get<ProblemDetailsDto>(), logger, cancellationToken)
                                                                .NoSync();
                     if (problem is not null)
                     {
@@ -656,8 +665,7 @@ public static class HttpResponseMessageExtension
     {
         string? ct = r.Content?.Headers?.ContentType?.MediaType;
 
-        return ct != null && (ct.Equals("application/json", StringComparison.OrdinalIgnoreCase) || ct.EndsWith("+json", StringComparison.OrdinalIgnoreCase) ||
-                              ct.Equals("application/problem+json", StringComparison.OrdinalIgnoreCase));
+        return ct != null && (ct.Equals("application/json", StringComparison.OrdinalIgnoreCase) || ct.EndsWith("+json", StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -709,6 +717,22 @@ public static class HttpResponseMessageExtension
                ct.StartsWith("video/", StringComparison.OrdinalIgnoreCase) || ct.Equals("application/octet-stream", StringComparison.OrdinalIgnoreCase);
     }
 
+    private static PrefixedStream? ReplayHead(System.IO.Stream stream, ref byte[] head, int read)
+    {
+        // Only rewind a plain MemoryStream. Other streams may not support seeking or stable rereads.
+        if (stream.GetType() == typeof(System.IO.MemoryStream))
+        {
+            stream.Position -= read;
+            ArrayPool<byte>.Shared.Return(head);
+            head = null!;
+            return null;
+        }
+
+        var prefixed = new PrefixedStream(stream, head, read);
+        head = null!; // The wrapper now owns the rented buffer.
+        return prefixed;
+    }
+
     [Pure]
     private static string GetContentString(ReadOnlyMemory<byte> bytes, string? headerCharset)
     {
@@ -734,7 +758,8 @@ public static class HttpResponseMessageExtension
         if (enc.CodePage == Encoding.UTF8.CodePage && Ascii.IsValid(span[..Math.Min(span.Length, _logPreviewMaxChars)]))
         {
             if (span.Length < _logPreviewMaxChars)
-                return enc.GetString(span);
+                // ASCII was validated above. Latin-1 widens those bytes without another UTF-8 scan.
+                return Encoding.Latin1.GetString(span);
 
             return string.Create(_logPreviewMaxChars + 1, bytes, static (destination, data) =>
             {
@@ -743,16 +768,31 @@ public static class HttpResponseMessageExtension
             });
         }
 
+        if (ReferenceEquals(enc, Encoding.UTF8) && span.Length <= 256)
+        {
+            // UTF-8 produces at most one UTF-16 code unit per input byte. Leave incomplete trailing sequences unflushed.
+            Span<char> buffer = stackalloc char[span.Length];
+            System.Text.Unicode.Utf8.ToUtf16(span, buffer, out _, out int written, isFinalBlock: false);
+            return new string(buffer[..written]);
+        }
+
         // Decode only up to max chars to avoid creating a huge string then slicing.
         char[] rented = ArrayPool<char>.Shared.Rent(_logPreviewMaxChars);
         try
         {
-            Decoder decoder = enc.GetDecoder();
-
-            decoder.Convert(span[..maxBytes], rented.AsSpan(0, _logPreviewMaxChars), flush: false, out int bytesUsed, out int charsUsed, out bool completed);
-
-            // If we hit char cap or we didn't complete decoding, add ellipsis.
-            bool truncated = charsUsed >= _logPreviewMaxChars || !completed || bytesUsed < maxBytes;
+            Span<char> destination = rented.AsSpan(0, _logPreviewMaxChars);
+            int charsUsed;
+            bool truncated;
+            if (ReferenceEquals(enc, Encoding.UTF8))
+            {
+                OperationStatus status = System.Text.Unicode.Utf8.ToUtf16(span[..maxBytes], destination, out _, out charsUsed, isFinalBlock: false);
+                truncated = charsUsed >= _logPreviewMaxChars || status == OperationStatus.DestinationTooSmall;
+            }
+            else
+            {
+                enc.GetDecoder().Convert(span[..maxBytes], destination, flush: false, out int bytesUsed, out charsUsed, out bool completed);
+                truncated = charsUsed >= _logPreviewMaxChars || !completed || bytesUsed < maxBytes;
+            }
 
             if (!truncated)
                 return new string(rented, 0, charsUsed);
@@ -835,8 +875,7 @@ public static class HttpResponseMessageExtension
             return;
 
         string preview = GetContentPreview(bytes, response.Content?.Headers?.ContentType?.CharSet);
-        logger.LogWarning("Deserialization of type ({type}) was null, status code: {code}, content: {responseContent}", responseType.Name,
-            (int)response.StatusCode, preview);
+        _logWarning(logger, responseType.Name, (int)response.StatusCode, preview, null);
     }
 
     private static void LogError(ILogger? logger, Exception exception, Type responseType, System.Net.Http.HttpResponseMessage response,
@@ -846,7 +885,6 @@ public static class HttpResponseMessageExtension
             return;
 
         string preview = GetContentPreview(bytes, response.Content?.Headers?.ContentType?.CharSet);
-        logger.LogError(exception, "Deserialization of type {type} failed, status code: {code}, with content: {content}", responseType.Name,
-            (int)response.StatusCode, preview);
+        _logError(logger, responseType.Name, (int)response.StatusCode, preview, exception);
     }
 }

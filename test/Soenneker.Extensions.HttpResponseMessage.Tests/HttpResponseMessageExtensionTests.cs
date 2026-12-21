@@ -94,6 +94,51 @@ public class HttpResponseMessageExtensionTests : UnitTest
         value.Should().Be(42);
     }
 
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async System.Threading.Tasks.ValueTask Large_json_preserves_the_entire_document(bool wrapped, CancellationToken cancellationToken)
+    {
+        string name = new string('x', 70000);
+        byte[] data = Encoding.UTF8.GetBytes("{\"name\":\"" + name + "\"}");
+        using var response = new System.Net.Http.HttpResponseMessage(HttpStatusCode.OK);
+        response.Content = wrapped
+            ? new System.Net.Http.StreamContent(new System.IO.MemoryStream(data))
+            : new System.Net.Http.ByteArrayContent(data);
+
+        SampleDto? parsed = await response.To(TestJsonContext.Get<SampleDto>(), cancellationToken: cancellationToken);
+        parsed!.Name.Should().Be(name);
+    }
+
+    [Test]
+    [Arguments(8)]
+    [Arguments(2048)]
+    public async System.Threading.Tasks.ValueTask Preview_omits_an_incomplete_final_utf8_sequence(int length, CancellationToken cancellationToken)
+    {
+        string text = new string('é', length - 1) + "!";
+        byte[] bytes = Encoding.UTF8.GetBytes(text + "\U0001F680");
+        using var response = new System.Net.Http.HttpResponseMessage(HttpStatusCode.OK);
+        response.Content = new System.Net.Http.ByteArrayContent(bytes, 0, bytes.Length - 1);
+
+        var logger = new PreviewLogger();
+        await response.LogResponse(logger, cancellationToken);
+
+        logger.Message.Should().Be(text);
+    }
+
+    [Test]
+    public async System.Threading.Tasks.ValueTask Preview_stops_before_a_surrogate_pair_that_would_cross_the_limit(CancellationToken cancellationToken)
+    {
+        string prefix = new string('x', 4095);
+        using var response = new System.Net.Http.HttpResponseMessage(HttpStatusCode.OK);
+        response.Content = new System.Net.Http.StringContent(prefix + "\U0001F680end", Encoding.UTF8);
+
+        var logger = new PreviewLogger();
+        await response.LogResponse(logger, cancellationToken);
+
+        logger.Message.Should().Be(prefix + "\u2026");
+    }
+
     public sealed class SampleDto
     {
         public string? Name { get; set; }
