@@ -45,12 +45,12 @@
 
     <ItemGroup>
         <PackageReference Include="Soenneker.Constants.UserMessages" Version="11.0.42" />
-        <PackageReference Include="Soenneker.Extensions.HttpContent" Version="11.0.1103" />
+        <PackageReference Include="Soenneker.Extensions.HttpContent" Version="11.0.1104" />
         <PackageReference Include="Soenneker.Streams.Prefixed" Version="11.0.76" />
-        <PackageReference Include="Soenneker.Utils.Json" Version="11.0.2881" />
+        <PackageReference Include="Soenneker.Utils.Json" Version="11.0.2882" />
         <PackageReference Include="Soenneker.Utils.Xml" Version="11.0.1257" />
     </ItemGroup>
     <ItemGroup>
-        <PackageReference Include="Soenneker.Dtos.Results.Operation" Version="11.0.103" />
+        <PackageReference Include="Soenneker.Dtos.Results.Operation" Version="11.0.104" />
     </ItemGroup>
 </Project>
